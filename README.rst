@@ -59,6 +59,22 @@ To see what's installed and the license each package claims, use ``list``:
     some-copyleft-pkg  1.0     disallowed  GPL-3.0-only
 
 
+Scanning a lockfile
+-------------------
+
+Pre-install audits work against ``uv.lock`` or `PEP 751 <https://peps.python.org/pep-0751/>`_'s ``pylock.toml``:
+
+.. code-block:: sh
+
+    $ amigpl lockfile check uv.lock
+    $ amigpl lockfile list pylock.toml
+
+Lockfiles don't themselves carry license metadata, so ``amigpl`` fetches each package's record from PyPI on demand.
+Responses are cached on disk (``$XDG_CACHE_HOME/amigpl`` or ``~/.cache/amigpl``) so subsequent runs are fast; pass ``--no-pypi-cache`` to opt out.
+
+The ``lockfile check`` and ``lockfile list`` commands accept every option the env-scanning ``check`` and ``list`` do, including ``--disallow-license``, ``--allow-license``, ``--ignore``, and ``--format``.
+
+
 What counts as "disallowed"
 ---------------------------
 

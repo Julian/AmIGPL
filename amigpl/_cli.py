@@ -6,12 +6,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING
+import functools
 import json
 import sys
 
 import click
 
-from amigpl import _config, _scan
+from amigpl import _config, _lockfile, _pypi, _scan
 from amigpl._licenses import (
     DEFAULT_DISALLOWED,
     UnknownLicense,
@@ -156,9 +157,7 @@ def check(
     fmt: str,
     config_path: Path | None,
 ) -> None:
-    """
-    Scan the environment and fail if any disallowed license is found.
-    """
+    """Scan the installed environment and fail if any disallowed license is found."""  # noqa: E501
     settings = _settings(
         disallow=disallow,
         allow=allow,
@@ -171,21 +170,7 @@ def check(
         ignored=settings.ignored,
         distributions=_distributions(ctx),
     )
-
-    disallowed = [r for r in results if r.status == "disallowed"]
-    unknown = [r for r in results if r.status == "unknown"]
-
-    if fmt == "human":
-        _write_check_human(disallowed, unknown, settings.ignore_unknown)
-    elif fmt == "json":
-        _write_json(disallowed + unknown)
-    else:
-        _write_markdown(disallowed + unknown, mode="check")
-
-    if disallowed:
-        sys.exit(1)
-    if unknown and not settings.ignore_unknown:
-        sys.exit(2)
+    _render_check(results, fmt, settings.ignore_unknown)
 
 
 @main.command(name="list")
@@ -215,13 +200,125 @@ def list_(
         ignored=settings.ignored,
         distributions=_distributions(ctx),
     )
+    _render_list(results, fmt)
 
-    if fmt == "human":
-        _write_list_human(results)
-    elif fmt == "json":
-        _write_json(results)
-    else:
-        _write_markdown(results, mode="list")
+
+def _lockfile_options(fn):
+    """Apply the path argument and PyPI-cache flag to lockfile commands."""
+    decorators = [
+        click.argument(
+            "path",
+            type=click.Path(exists=True, dir_okay=False, path_type=Path),
+        ),
+        click.option(
+            "--pypi-cache/--no-pypi-cache",
+            default=True,
+            show_default=True,
+            help=(
+                "Cache PyPI responses on disk (in $XDG_CACHE_HOME/amigpl "
+                "or ~/.cache/amigpl)."
+            ),
+        ),
+    ]
+    for decorator in reversed(decorators):
+        fn = decorator(fn)
+    return fn
+
+
+@main.group(context_settings=_CONTEXT)
+def lockfile() -> None:
+    """
+    Scan a lockfile (uv.lock or pylock.toml) instead of an installed env.
+
+    Package license metadata is fetched from PyPI on demand, since
+    lockfiles themselves don't carry it.  Responses are cached on disk
+    to keep re-runs fast.
+    """
+
+
+@lockfile.command(name="check")
+@_lockfile_options
+@_common_options
+@click.pass_context
+def lockfile_check(
+    ctx: click.Context,
+    path: Path,
+    pypi_cache: bool,
+    disallow: tuple[str, ...],
+    allow: tuple[str, ...],
+    ignore: tuple[str, ...],
+    ignore_unknown: bool | None,
+    fmt: str,
+    config_path: Path | None,
+) -> None:
+    """Scan a lockfile and fail if any disallowed license is found."""
+    settings = _settings(
+        disallow=disallow,
+        allow=allow,
+        ignore=ignore,
+        ignore_unknown=ignore_unknown,
+        config_path=config_path,
+    )
+    results = _scan_lockfile(ctx, path, settings, pypi_cache)
+    _render_check(results, fmt, settings.ignore_unknown)
+
+
+@lockfile.command(name="list")
+@_lockfile_options
+@_common_options
+@click.pass_context
+def lockfile_list(
+    ctx: click.Context,
+    path: Path,
+    pypi_cache: bool,
+    disallow: tuple[str, ...],
+    allow: tuple[str, ...],
+    ignore: tuple[str, ...],
+    ignore_unknown: bool | None,
+    fmt: str,
+    config_path: Path | None,
+) -> None:
+    """List every package in a lockfile with its detected license."""
+    settings = _settings(
+        disallow=disallow,
+        allow=allow,
+        ignore=ignore,
+        ignore_unknown=ignore_unknown,
+        config_path=config_path,
+    )
+    results = _scan_lockfile(ctx, path, settings, pypi_cache)
+    _render_list(results, fmt)
+
+
+def _scan_lockfile(
+    ctx: click.Context,
+    path: Path,
+    settings: _Settings,
+    pypi_cache: bool,
+) -> list[_scan.Result]:
+    try:
+        locked = _lockfile.parse(path)
+    except (_lockfile.UnknownLockfileFormat, _lockfile.InvalidLockfile) as e:
+        raise click.UsageError(str(e))
+
+    resolver = _resolver(ctx, pypi_cache)
+    try:
+        records = [
+            _scan.Record(
+                name=pkg.name,
+                version=pkg.version,
+                license=resolver(pkg.name, pkg.version),
+            )
+            for pkg in locked
+        ]
+    except _pypi.PyPIError as error:
+        raise click.ClickException(str(error))
+
+    return _scan.scan_records(
+        records,
+        disallowed=settings.disallowed,
+        ignored=settings.ignored,
+    )
 
 
 def _distributions(ctx: click.Context):
@@ -233,6 +330,50 @@ def _distributions(ctx: click.Context):
     the active environment.
     """
     return (ctx.obj or {}).get("distributions")
+
+
+def _resolver(ctx: click.Context, pypi_cache: bool):
+    """
+    Return the callable that maps ``(name, version)`` to a LicenseInfo.
+
+    Tests inject a fake via ``ctx.obj["resolver"]`` (so we never have
+    to hit the network); the default resolver fetches from PyPI.
+    """
+    injected = (ctx.obj or {}).get("resolver")
+    if injected is not None:
+        return injected
+    cache_dir = _pypi.default_cache_dir() if pypi_cache else None
+    return functools.partial(_pypi.fetch, cache_dir=cache_dir)
+
+
+def _render_check(
+    results: list[_scan.Result],
+    fmt: str,
+    ignore_unknown: bool,
+) -> None:
+    disallowed = [r for r in results if r.status == "disallowed"]
+    unknown = [r for r in results if r.status == "unknown"]
+
+    if fmt == "human":
+        _write_check_human(disallowed, unknown, ignore_unknown)
+    elif fmt == "json":
+        _write_json(disallowed + unknown)
+    else:
+        _write_markdown(disallowed + unknown, mode="check")
+
+    if disallowed:
+        sys.exit(1)
+    if unknown and not ignore_unknown:
+        sys.exit(2)
+
+
+def _render_list(results: list[_scan.Result], fmt: str) -> None:
+    if fmt == "human":
+        _write_list_human(results)
+    elif fmt == "json":
+        _write_json(results)
+    else:
+        _write_markdown(results, mode="list")
 
 
 class _Settings:

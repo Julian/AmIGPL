@@ -48,13 +48,28 @@ class DistributionLike(Protocol):
 @dataclass(frozen=True, order=True)
 class Result:
     """
-    The outcome of inspecting one installed distribution.
+    The outcome of inspecting one package.
     """
 
     name: str
     version: str
     license: LicenseInfo
     status: Status
+
+
+@dataclass(frozen=True)
+class Record:
+    """
+    A name/version pair plus the license info we've gathered for it.
+
+    Lets the scan logic accept already-extracted records — useful for
+    lockfile input where the license info comes from PyPI rather than
+    from a locally installed distribution.
+    """
+
+    name: str
+    version: str
+    license: LicenseInfo
 
 
 def scan(
@@ -74,29 +89,44 @@ def scan(
     """
     if distributions is None:
         distributions = importlib_metadata.distributions()
+    return scan_records(
+        (
+            Record(
+                name=dist.metadata["Name"] or dist.name,
+                version=dist.metadata["Version"] or dist.version,
+                license=extract(dist.metadata),
+            )
+            for dist in distributions
+        ),
+        disallowed=disallowed,
+        ignored=ignored,
+    )
 
+
+def scan_records(
+    records: Iterable[Record],
+    disallowed: frozenset[str],
+    ignored: frozenset[str] = frozenset(),
+) -> list[Result]:
+    """
+    Classify already-extracted ``(name, version, license)`` records.
+    """
     ignored_canonical = {canonicalize_name(n) for n in ignored}
 
     results: list[Result] = []
-    for dist in distributions:
-        metadata = dist.metadata
-        name = metadata["Name"] or dist.name
-        version = metadata["Version"] or dist.version
-        info = extract(metadata)
-
-        if canonicalize_name(name) in ignored_canonical:
-            status: Status = "ignored"
+    for record in records:
+        status: Status
+        if canonicalize_name(record.name) in ignored_canonical:
+            status = "ignored"
         else:
-            status = classify(info, disallowed)
-
+            status = classify(record.license, disallowed)
         results.append(
             Result(
-                name=name,
-                version=version,
-                license=info,
+                name=record.name,
+                version=record.version,
+                license=record.license,
                 status=status,
             ),
         )
-
     results.sort(key=lambda r: canonicalize_name(r.name))
     return results
