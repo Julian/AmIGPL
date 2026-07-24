@@ -303,8 +303,10 @@ class TestClassify:
         info = LicenseInfo(
             expression=None,
             classifiers=(
-                "License :: OSI Approved :: "
-                "GNU General Public License v3 (GPLv3)",
+                (
+                    "License :: OSI Approved :: "
+                    "GNU General Public License v3 (GPLv3)"
+                ),
             ),
             raw_license=None,
         )
@@ -341,8 +343,10 @@ class TestClassify:
             expression=None,
             classifiers=(
                 "License :: OSI Approved :: MIT License",
-                "License :: OSI Approved :: "
-                "GNU General Public License v3 (GPLv3)",
+                (
+                    "License :: OSI Approved :: "
+                    "GNU General Public License v3 (GPLv3)"
+                ),
             ),
             raw_license=None,
         )
@@ -375,8 +379,10 @@ class TestClassify:
         info = LicenseInfo(
             expression="MIT",
             classifiers=(
-                "License :: OSI Approved :: "
-                "GNU General Public License v3 (GPLv3)",
+                (
+                    "License :: OSI Approved :: "
+                    "GNU General Public License v3 (GPLv3)"
+                ),
             ),
             raw_license=None,
         )
